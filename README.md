@@ -24,7 +24,7 @@ Conduit discovers and loads Markdown skills on demand, lazy-spawns MCP servers o
 ### From Source (Rust 1.80+)
 
 ```bash
-git clone https://github.com/ens-Emilio/conduit.git
+git clone https://github.com/zensMI/conduit.git
 cd conduit
 cargo install --path .
 ```
