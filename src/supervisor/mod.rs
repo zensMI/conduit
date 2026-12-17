@@ -2,6 +2,7 @@ pub mod child;
 pub mod http;
 pub mod pool;
 pub mod reaper;
+pub mod runners;
 
 pub use child::ChildProcess;
 pub use http::{HttpMcpClient, HttpTransport};

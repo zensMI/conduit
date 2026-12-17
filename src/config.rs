@@ -210,6 +210,10 @@ pub struct McpServerConfig {
     pub eager: bool,
     pub cwd: Option<String>,
     pub env_clear: bool,
+    #[serde(default)]
+    pub sandbox: Option<crate::security::sandbox::SandboxConfig>,
+    #[serde(default)]
+    pub runner: Option<crate::supervisor::runners::RunnerConfig>,
 }
 
 impl McpServerConfig {
@@ -296,9 +300,15 @@ pub fn expand_tilde(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Replaces `${VAR}` references in `input` using `std::env::var`.
-/// Unset variables or unclosed `${` sequences are left unchanged.
+/// Replaces `${VAR}` references in `input` using `std::env::var`, and resolves
+/// secret-manager URIs (`op://`, `bw://`, `vault://`, `keyring://`) when present.
+/// Unset variables, unclosed `${` sequences, or failing secret lookups are left unchanged.
 pub fn expand_env_vars(input: &str) -> String {
+    let expanded = expand_env_placeholders(input);
+    maybe_resolve_secret_uri(&expanded)
+}
+
+fn expand_env_placeholders(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
 
@@ -325,6 +335,27 @@ pub fn expand_env_vars(input: &str) -> String {
 
     out.push_str(rest);
     out
+}
+
+/// Resolves `value` via `crate::security::secrets::resolve_secret_uri` if it starts with a
+/// supported secret URI scheme (`op://`, `bw://`, `vault://`, `keyring://`).
+/// On lookup failure, logs a warning and returns `value` unchanged.
+pub fn maybe_resolve_secret_uri(value: &str) -> String {
+    if value.starts_with("op://")
+        || value.starts_with("bw://")
+        || value.starts_with("vault://")
+        || value.starts_with("keyring://")
+    {
+        match crate::security::secrets::resolve_secret_uri(value) {
+            Ok(secret) => secret,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to resolve secret URI; keeping original value");
+                value.to_string()
+            }
+        }
+    } else {
+        value.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -770,5 +801,69 @@ GITHUB_TOKEN = "${{CONDUIT_TEST_TOKEN}}"
 
         std::env::remove_var("CONDUIT_TEST_ENV_A");
         std::env::remove_var("CONDUIT_TEST_ENV_B");
+    }
+
+    #[test]
+    fn sandbox_and_runner_fields_parse_and_default_to_none() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(
+            file,
+            r#"
+[mcp_servers.plain]
+command = "node"
+args = ["srv.js"]
+
+[mcp_servers.isolated]
+command = "bunx"
+args = ["@modelcontextprotocol/server-everything"]
+
+[mcp_servers.isolated.sandbox]
+mode = "bubblewrap"
+network_none = true
+read_only_paths = ["/usr"]
+read_write_paths = ["/tmp/work"]
+
+[mcp_servers.isolated.runner]
+kind = "native"
+fallback_commands = ["npx"]
+"#
+        )
+        .unwrap();
+
+        let cfg = Config::load_from_path(file.path()).unwrap();
+        let plain = cfg.mcp_servers.get("plain").unwrap();
+        assert_eq!(plain.sandbox, None);
+        assert_eq!(plain.runner, None);
+
+        let isolated = cfg.mcp_servers.get("isolated").unwrap();
+        let sandbox = isolated.sandbox.as_ref().expect("sandbox should parse");
+        assert_eq!(
+            sandbox.mode,
+            crate::security::sandbox::SandboxMode::Bubblewrap
+        );
+        assert!(sandbox.network_none);
+        assert_eq!(sandbox.read_only_paths, vec!["/usr"]);
+        assert_eq!(sandbox.read_write_paths, vec!["/tmp/work"]);
+
+        let runner = isolated.runner.as_ref().expect("runner should parse");
+        assert_eq!(runner.kind, crate::supervisor::runners::RunnerKind::Native);
+        assert_eq!(runner.fallback_commands, vec!["npx"]);
+    }
+
+    #[test]
+    fn secret_uri_expansion_preserves_value_on_error_and_expands_vars_first() {
+        std::env::set_var("CONDUIT_SECRET_URI_TEST", "op://Private/MissingItem/token");
+
+        // Invalid or unavailable CLI secret URIs never panic/fail; original value is preserved.
+        assert_eq!(expand_env_vars("op://"), "op://");
+        assert_eq!(expand_env_vars("bw://"), "bw://");
+        assert_eq!(expand_env_vars("vault://"), "vault://");
+        assert_eq!(expand_env_vars("keyring://bad"), "keyring://bad");
+        assert_eq!(
+            expand_env_vars("${CONDUIT_SECRET_URI_TEST}"),
+            "op://Private/MissingItem/token"
+        );
+
+        std::env::remove_var("CONDUIT_SECRET_URI_TEST");
     }
 }

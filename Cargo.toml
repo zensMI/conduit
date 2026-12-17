@@ -1,6 +1,6 @@
 [package]
 name = "conduit"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2021"
 description = "Global Meta-MCP Router in Rust with FTS5/fuzzy skill & tool search, lazy-spawning, and TTL auto-shutdown"
 license = "MIT"
@@ -32,9 +32,12 @@ futures-util = "0.3"
 notify = "7"
 globset = "0.4"
 clap_complete = "4"
+ratatui = "0.29"
+crossterm = "0.28"
 
 [dev-dependencies]
 tempfile = "3"
+proptest = "1"
 
 [profile.release]
 opt-level = 3

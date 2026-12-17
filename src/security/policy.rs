@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 
 use crate::config::SecurityConfig;
+use crate::security::secrets::EnterprisePolicy;
 
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
-/// Enforces security guardrails: read-only mode and per-server/global RPM rate limits.
+/// Enforces security guardrails: enterprise policy, read-only mode, and per-server/global RPM rate limits.
 pub struct PolicyEngine {
     read_only_mode: bool,
     default_global_rpm: Option<u32>,
+    enterprise: Option<EnterprisePolicy>,
     global_window: Mutex<VecDeque<Instant>>,
     server_windows: DashMap<String, Mutex<VecDeque<Instant>>>,
 }
@@ -22,6 +24,7 @@ impl PolicyEngine {
         Self {
             read_only_mode,
             default_global_rpm: None,
+            enterprise: load_enterprise_policy(),
             global_window: Mutex::new(VecDeque::new()),
             server_windows: DashMap::new(),
         }
@@ -32,14 +35,21 @@ impl PolicyEngine {
         Self {
             read_only_mode: cfg.read_only_mode,
             default_global_rpm: cfg.max_calls_per_minute,
+            enterprise: load_enterprise_policy(),
             global_window: Mutex::new(VecDeque::new()),
             server_windows: DashMap::new(),
         }
     }
 
-    /// Returns whether `read_only_mode` is enabled.
+    /// Overrides the [`EnterprisePolicy`] on this engine (useful for testing).
+    pub fn with_enterprise_policy(mut self, enterprise: Option<EnterprisePolicy>) -> Self {
+        self.enterprise = enterprise;
+        self
+    }
+
+    /// Returns whether `read_only_mode` is enabled (locally or via enterprise policy).
     pub fn is_read_only_mode(&self) -> bool {
-        self.read_only_mode
+        self.read_only_mode || self.enterprise.as_ref().is_some_and(|e| e.force_read_only)
     }
 
     /// Denies calls when `read_only_mode == true` and `is_read_only != Some(true)`.
@@ -72,7 +82,8 @@ impl PolicyEngine {
         )
     }
 
-    /// Enforces both `check_read_only` and `check_rate_limit` for a downstream tool call.
+    /// Enforces enterprise policy (if present), `check_read_only`, and `check_rate_limit`
+    /// for a downstream tool call.
     pub fn check_call(
         &self,
         server: &str,
@@ -81,6 +92,9 @@ impl PolicyEngine {
         server_rpm: Option<u32>,
         global_rpm: Option<u32>,
     ) -> Result<(), String> {
+        if let Some(ref enterprise) = self.enterprise {
+            enterprise.check_tool_call(server, tool, is_read_only)?;
+        }
         self.check_read_only(server, tool, is_read_only)?;
         self.check_rate_limit(server, server_rpm, global_rpm)
     }
@@ -131,6 +145,16 @@ impl PolicyEngine {
         }
 
         Ok(())
+    }
+}
+
+fn load_enterprise_policy() -> Option<EnterprisePolicy> {
+    match EnterprisePolicy::load_default() {
+        Ok(policy) => Some(policy),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to load enterprise policy; ignoring");
+            None
+        }
     }
 }
 
@@ -223,6 +247,44 @@ mod tests {
             .is_ok());
         assert!(policy
             .check_call("github", "list_issues", Some(true), None, None)
+            .is_err());
+    }
+
+    #[test]
+    fn enterprise_policy_enforced_before_local_rules_and_rate_limits() {
+        let enterprise = EnterprisePolicy {
+            deny_servers: vec!["blocked_*".to_string()],
+            deny_tools: vec!["pg:drop_*".to_string(), "nuke".to_string()],
+            force_read_only: true,
+            force_sandbox: false,
+        };
+        let policy = PolicyEngine::new(false).with_enterprise_policy(Some(enterprise));
+        assert!(policy.is_read_only_mode());
+
+        // Enterprise deny_servers rejects before consuming 1-rpm budget.
+        let err_srv = policy
+            .check_call("blocked_srv", "read", Some(true), Some(1), Some(1))
+            .unwrap_err();
+        assert!(err_srv.contains("enterprise policy"));
+
+        // Enterprise deny_tools rejects before consuming 1-rpm budget.
+        let err_tool = policy
+            .check_call("pg", "drop_table", Some(true), Some(1), Some(1))
+            .unwrap_err();
+        assert!(err_tool.contains("enterprise policy"));
+
+        // Enterprise force_read_only rejects non-read-only calls even when local read_only_mode=false.
+        let err_ro = policy
+            .check_call("pg", "insert", Some(false), Some(1), Some(1))
+            .unwrap_err();
+        assert!(err_ro.contains("force_read_only"));
+
+        // Allowed read-only call succeeds and consumes the 1-rpm slot.
+        assert!(policy
+            .check_call("pg", "select", Some(true), Some(1), Some(1))
+            .is_ok());
+        assert!(policy
+            .check_call("pg", "select", Some(true), Some(1), Some(1))
             .is_err());
     }
 }

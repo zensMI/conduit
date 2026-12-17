@@ -4,6 +4,8 @@ pub mod audit;
 pub mod integrity;
 pub mod policy;
 pub mod redact;
+pub mod sandbox;
+pub mod secrets;
 
 pub use audit::{verify_audit_chain, AuditEntry, AuditEvent, AuditLogger};
 pub use integrity::{compute_tool_schema_hash, detect_schema_drift, SchemaDriftAlert};

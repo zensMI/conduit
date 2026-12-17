@@ -11,10 +11,16 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
-use crate::config::{expand_env_vars, expand_tilde, Config, McpServerConfig};
+use crate::config::{
+    expand_env_vars, expand_tilde, maybe_resolve_secret_uri, Config, McpServerConfig,
+};
 use crate::project_link::ProjectLink;
 use crate::protocol::mcp::{
     CallToolResult, GetPromptResult, McpError, Prompt, ReadResourceResult, Resource, Tool,
+};
+use crate::security::sandbox::{wrap_command_for_sandbox, SandboxConfig};
+use crate::supervisor::runners::{
+    build_runner_command, resolve_binary_with_fallback, RunnerConfig, RunnerKind,
 };
 
 use super::child::ChildProcess;
@@ -52,6 +58,8 @@ pub struct EffectiveServerConfig {
     pub cwd: Option<String>,
     pub env_clear: bool,
     pub max_inflight: Option<usize>,
+    pub sandbox: Option<SandboxConfig>,
+    pub runner: Option<RunnerConfig>,
 }
 
 impl Default for EffectiveServerConfig {
@@ -75,6 +83,8 @@ impl Default for EffectiveServerConfig {
             cwd: None,
             env_clear: false,
             max_inflight: None,
+            sandbox: None,
+            runner: None,
         }
     }
 }
@@ -123,16 +133,17 @@ impl EffectiveServerConfig {
         )
     }
 
-    /// Applies `${VAR}` expansion from `project_link.env_vars` across `env`, `url`, `headers`, and `cwd`.
+    /// Applies `${VAR}` expansion from `project_link.env_vars` across `env`, `url`, `headers`, and `cwd`,
+    /// resolving any secret-manager URIs (`op://`, `bw://`, `vault://`, `keyring://`).
     pub fn apply_project_env(&mut self, project_link: &ProjectLink) {
         for v in self.env.values_mut() {
-            *v = project_link.expand_env_vars(v);
+            *v = maybe_resolve_secret_uri(&project_link.expand_env_vars(v));
         }
         if let Some(url) = self.url.as_mut() {
-            *url = project_link.expand_env_vars(url);
+            *url = maybe_resolve_secret_uri(&project_link.expand_env_vars(url));
         }
         for v in self.headers.values_mut() {
-            *v = project_link.expand_env_vars(v);
+            *v = maybe_resolve_secret_uri(&project_link.expand_env_vars(v));
         }
         if let Some(cwd) = self.cwd.as_mut() {
             *cwd = project_link.expand_env_vars(cwd);
@@ -150,7 +161,7 @@ impl EffectiveServerConfig {
     ) -> Self {
         let expand = |val: &str| -> String {
             match project_link {
-                Some(pl) => pl.expand_env_vars(val),
+                Some(pl) => maybe_resolve_secret_uri(&pl.expand_env_vars(val)),
                 None => expand_env_vars(val),
             }
         };
@@ -221,6 +232,8 @@ impl EffectiveServerConfig {
             cwd,
             env_clear: cfg.env_clear,
             max_inflight,
+            sandbox: cfg.sandbox.clone(),
+            runner: cfg.runner.clone(),
         }
     }
 
@@ -1345,9 +1358,10 @@ async fn spawn_and_init_backend(cfg: &EffectiveServerConfig) -> anyhow::Result<M
                 );
             }
             let cwd_path: Option<PathBuf> = cfg.cwd.as_deref().map(expand_tilde);
+            let (command, args) = resolve_stdio_command(cfg);
             let child = Arc::new(ChildProcess::spawn_with_options(
-                &cfg.command,
-                &cfg.args,
+                &command,
+                &args,
                 &cfg.env,
                 cfg.init_timeout,
                 cfg.call_timeout,
@@ -1399,6 +1413,28 @@ async fn spawn_and_init_backend(cfg: &EffectiveServerConfig) -> anyhow::Result<M
             );
         }
     }
+}
+
+fn resolve_stdio_command(cfg: &EffectiveServerConfig) -> (String, Vec<String>) {
+    let mut command = cfg.command.clone();
+    let mut args = cfg.args.clone();
+
+    if let Some(ref runner) = cfg.runner {
+        if runner.kind == RunnerKind::Native && !runner.fallback_commands.is_empty() {
+            command = resolve_binary_with_fallback(&command, &runner.fallback_commands);
+        }
+        let (runner_cmd, runner_args) = build_runner_command(&command, &args, &cfg.env, runner);
+        command = runner_cmd;
+        args = runner_args;
+    }
+
+    if let Some(ref sandbox) = cfg.sandbox {
+        let (sandbox_cmd, sandbox_args) = wrap_command_for_sandbox(&command, &args, sandbox);
+        command = sandbox_cmd;
+        args = sandbox_args;
+    }
+
+    (command, args)
 }
 
 fn restart_backoff(attempt: u32) -> Duration {
@@ -2349,5 +2385,115 @@ done
 
         pool.shutdown_all().await;
         http_task.abort();
+    }
+
+    #[test]
+    fn effective_server_config_carries_sandbox_and_runner() {
+        let srv = McpServerConfig {
+            command: "bunx".to_string(),
+            args: vec!["@scope/mcp".to_string()],
+            sandbox: Some(SandboxConfig {
+                mode: crate::security::sandbox::SandboxMode::Bubblewrap,
+                network_none: true,
+                ..Default::default()
+            }),
+            runner: Some(RunnerConfig {
+                kind: RunnerKind::Native,
+                fallback_commands: vec!["npx".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let eff = EffectiveServerConfig::from_server_config("test", &srv, 300, None, None, None);
+        assert_eq!(eff.sandbox, srv.sandbox);
+        assert_eq!(eff.runner, srv.runner);
+    }
+
+    #[test]
+    fn resolve_stdio_command_applies_runner_fallback_and_sandbox() {
+        let mut env = HashMap::new();
+        env.insert("API_KEY".to_string(), "secret".to_string());
+
+        // Native runner with fallback resolves missing primary to "sh" and wraps in bwrap.
+        let native_cfg = EffectiveServerConfig {
+            pool_key: "native-sandboxed".to_string(),
+            command: "definitely-missing-mcp-bin-xyz".to_string(),
+            args: vec!["-c".to_string(), "echo ok".to_string()],
+            env: env.clone(),
+            runner: Some(RunnerConfig {
+                kind: RunnerKind::Native,
+                fallback_commands: vec!["sh".to_string()],
+                ..Default::default()
+            }),
+            sandbox: Some(SandboxConfig {
+                mode: crate::security::sandbox::SandboxMode::Bubblewrap,
+                network_none: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (prog, args) = resolve_stdio_command(&native_cfg);
+        assert_eq!(prog, "bwrap");
+        assert!(args.contains(&"--unshare-net".to_string()));
+        let sep_idx = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(args[sep_idx + 1], "sh");
+        assert_eq!(args[sep_idx + 2], "-c");
+        assert_eq!(args[sep_idx + 3], "echo ok");
+
+        // Docker runner builds docker run args without wrapping in sandbox when sandbox is None.
+        let docker_cfg = EffectiveServerConfig {
+            pool_key: "docker-only".to_string(),
+            command: "mcp-server".to_string(),
+            args: vec!["--stdio".to_string()],
+            env,
+            runner: Some(RunnerConfig {
+                kind: RunnerKind::Docker,
+                image: Some("ghcr.io/example/mcp:latest".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (d_prog, d_args) = resolve_stdio_command(&docker_cfg);
+        assert_eq!(d_prog, "docker");
+        assert_eq!(
+            d_args,
+            vec![
+                "run",
+                "--rm",
+                "-i",
+                "-e",
+                "API_KEY=secret",
+                "ghcr.io/example/mcp:latest",
+                "mcp-server",
+                "--stdio",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pool_spawns_stdio_using_runner_fallback_command() {
+        let cfg = EffectiveServerConfig {
+            pool_key: "runner-fallback-spawn".to_string(),
+            server_name: "runner-fallback-spawn".to_string(),
+            command: "definitely-missing-conduit-bin-xyz".to_string(),
+            args: vec!["-c".to_string(), MOCK_INIT_SCRIPT.to_string()],
+            runner: Some(RunnerConfig {
+                kind: RunnerKind::Native,
+                fallback_commands: vec!["sh".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let pool = McpPool::new();
+        let res = pool.call_tool(&cfg, "ping", json!({})).await.unwrap();
+        assert_eq!(
+            res.content,
+            vec![ToolContent::Text {
+                text: "stdio-ok".to_string()
+            }]
+        );
+        pool.shutdown_all().await;
     }
 }
