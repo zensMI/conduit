@@ -333,11 +333,78 @@ async fn route_http_request(
     }
 
     match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/") => build_http_response(
+            "200 OK",
+            "text/html; charset=utf-8",
+            crate::daemon::web_ui::DASHBOARD_HTML.as_bytes(),
+            false,
+        ),
         ("GET", "/healthz") | ("GET", "/readyz") => {
             let body = json!({ "status": "ok", "service": "conduit" }).to_string();
             build_http_response("200 OK", "application/json", body.as_bytes(), false)
         }
-        ("GET", "/metrics") => {
+        ("GET", "/api/status") => {
+            if !is_authorized(&req.headers, auth_token) {
+                let body = json!({ "error": "unauthorized" }).to_string();
+                return build_http_response(
+                    "401 Unauthorized",
+                    "application/json",
+                    body.as_bytes(),
+                    true,
+                );
+            }
+            let active_mcps: std::collections::HashSet<String> = ctx
+                .pool
+                .list_active()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            let mut server_names: Vec<&String> = ctx.config.mcp_servers.keys().collect();
+            server_names.sort();
+            let mcps: Vec<serde_json::Value> = server_names
+                .into_iter()
+                .map(|name| {
+                    let tools_count = ctx
+                        .cache
+                        .as_ref()
+                        .and_then(|c| c.get_mcp_tools(name).ok())
+                        .map(|t| t.len())
+                        .unwrap_or(0);
+                    json!({
+                        "name": name,
+                        "status": if active_mcps.contains(name) { "active" } else { "idle" },
+                        "tools_count": tools_count,
+                        "calls": 0,
+                    })
+                })
+                .collect();
+            let body = json!({
+                "status": "ok",
+                "version": env!("CARGO_PKG_VERSION"),
+                "mcps": mcps,
+            })
+            .to_string();
+            build_http_response("200 OK", "application/json", body.as_bytes(), false)
+        }
+        ("GET", "/api/skills") => {
+            if !is_authorized(&req.headers, auth_token) {
+                let body = json!({ "error": "unauthorized" }).to_string();
+                return build_http_response(
+                    "401 Unauthorized",
+                    "application/json",
+                    body.as_bytes(),
+                    true,
+                );
+            }
+            let skills: Vec<String> = ctx
+                .skills
+                .read()
+                .map(|guard| guard.iter().map(|s| s.name.clone()).collect())
+                .unwrap_or_default();
+            let body = serde_json::to_string(&skills).unwrap_or_else(|_| "[]".to_string());
+            build_http_response("200 OK", "application/json", body.as_bytes(), false)
+        }
+        ("GET", "/metrics") | ("GET", "/api/metrics") => {
             if !is_authorized(&req.headers, auth_token) {
                 let body = json!({ "error": "unauthorized" }).to_string();
                 return build_http_response(
@@ -761,6 +828,101 @@ done
         // 5. Unknown route -> 404 Not Found.
         let not_found = client.get(format!("{base}/unknown")).send().await.unwrap();
         assert_eq!(not_found.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // 6. Embedded Web UI on GET / and REST endpoints /api/status + /api/skills.
+        let ui_resp = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(ui_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            ui_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        let ui_html = ui_resp.text().await.unwrap();
+        assert!(ui_html.contains("<!DOCTYPE html>"));
+        assert!(ui_html.contains("Conduit Meta-MCP Hub"));
+
+        let status_unauth = client
+            .get(format!("{base}/api/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let status_resp = client
+            .get(format!("{base}/api/status"))
+            .bearer_auth("secret-token-123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), reqwest::StatusCode::OK);
+        let status_json: serde_json::Value = status_resp.json().await.unwrap();
+        assert_eq!(status_json["status"], "ok");
+        assert_eq!(status_json["version"], env!("CARGO_PKG_VERSION"));
+        assert!(status_json["mcps"].is_array());
+
+        let skills_resp = client
+            .get(format!("{base}/api/skills"))
+            .bearer_auth("secret-token-123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(skills_resp.status(), reqwest::StatusCode::OK);
+        let skills_json: Vec<String> = skills_resp.json().await.unwrap();
+        assert!(skills_json.is_empty());
+
+        shutdown_tx.send(true).unwrap();
+        server_task.await.unwrap().unwrap();
+        pool.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn http_server_api_skills_returns_loaded_skill_names_and_open_status() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ctx = test_ctx();
+        ctx.replace_skills(vec![
+            crate::catalog::scanner::SkillEntry {
+                name: "rust-async".to_string(),
+                description: "Async patterns".to_string(),
+                ..Default::default()
+            },
+            crate::catalog::scanner::SkillEntry {
+                name: "postgres-queries".to_string(),
+                description: "SQL tuning".to_string(),
+                ..Default::default()
+            },
+        ]);
+        let pool = Arc::clone(&ctx.pool);
+
+        let metrics_provider: MetricsProvider = Arc::new(String::new);
+        let server = Arc::new(HttpServer::new(
+            addr.to_string(),
+            None,
+            ctx,
+            metrics_provider,
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server_clone = Arc::clone(&server);
+        let server_task = tokio::spawn(async move {
+            server_clone
+                .serve_with_listener(listener, shutdown_rx)
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        let skills_resp = client
+            .get(format!("{base}/api/skills"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(skills_resp.status(), reqwest::StatusCode::OK);
+        let skills: Vec<String> = skills_resp.json().await.unwrap();
+        assert_eq!(skills, vec!["rust-async", "postgres-queries"]);
 
         shutdown_tx.send(true).unwrap();
         server_task.await.unwrap().unwrap();

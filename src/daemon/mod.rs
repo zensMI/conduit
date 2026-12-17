@@ -2,8 +2,10 @@
 
 pub mod client;
 pub mod http_server;
+pub mod platform_services;
 pub mod server;
 pub mod service;
+pub mod web_ui;
 
 pub use client::{attach_stdio, bridge_streams};
 pub use http_server::{handle_jsonrpc_message, HttpServer, MetricsProvider};

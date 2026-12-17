@@ -15,16 +15,20 @@ use clap_complete::Shell;
 use serde::Serialize;
 use serde_json::json;
 
+use conduit::catalog::formats::{export_catalog_csv, export_catalog_json, export_catalog_markdown};
 use conduit::catalog::scanner::{scan_skills, sync_skills_incremental};
 use conduit::catalog::schema_cache::SchemaCache;
 use conduit::catalog::watcher::SkillWatcher;
 use conduit::config::{expand_env_vars, Config};
+use conduit::daemon::web_ui::generate_html_report;
 use conduit::daemon::{attach_stdio, HttpServer, MetricsProvider};
-use conduit::observability::{MetricsStore, SessionRecorder};
+use conduit::observability::{compute_token_savings, MetricsStore, SessionRecorder};
 use conduit::project_link::{detect_project_stack, DetectedStack, ProjectLink};
+use conduit::registry::search_registry;
 use conduit::router::{RouterContext, RouterServer};
 use conduit::supervisor::pool::{EffectiveServerConfig, McpPool};
 use conduit::telemetry;
+use conduit::tui::{run_tui, FinOpsSummary, McpRow, SkillRow, TuiState};
 
 use daemon::DaemonCommand;
 use install::InstallTarget;
@@ -244,6 +248,29 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Launch interactive terminal UI dashboard
+    Tui,
+    /// Generate a static HTML FinOps & tool usage dashboard report
+    Report {
+        /// Optional output HTML file path (writes to stdout if omitted)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Search the built-in MCP server registry
+    Registry {
+        /// Optional search query (lists all built-in servers if empty)
+        #[arg(default_value = "")]
+        query: String,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export discovered skills catalog in JSON, Markdown, or CSV format
+    CatalogExport {
+        /// Output format (`json`, `markdown`, or `csv`)
+        #[arg(long, default_value = "json")]
+        format: String,
+    },
 }
 
 pub async fn run() -> anyhow::Result<()> {
@@ -300,6 +327,10 @@ pub async fn run() -> anyhow::Result<()> {
         Command::Bench { iterations, json } => observability::cmd_bench(iterations, json),
         Command::Inspect { mcp, json } => observability::cmd_inspect(mcp, json),
         Command::Info { json } => observability::cmd_info(json),
+        Command::Tui => cmd_tui(),
+        Command::Report { output } => cmd_report(output),
+        Command::Registry { query, json } => cmd_registry(query, json),
+        Command::CatalogExport { format } => cmd_catalog_export(format),
     }
 }
 
@@ -1094,4 +1125,223 @@ fn find_env_placeholders(input: &str) -> Vec<String> {
         }
     }
     vars
+}
+
+fn build_finops_metrics(
+    summary: &conduit::observability::MetricsSummary,
+    cache_tools_count: usize,
+) -> (
+    conduit::observability::TokenSavingsReport,
+    f64,
+    Vec<(String, u64, f64)>,
+) {
+    let meta_count = conduit::router::meta_tool_definitions().len().max(1);
+    let savings = compute_token_savings(cache_tools_count, meta_count, summary.total_calls);
+    let usd_saved = (savings.total_tokens_saved as f64 / 1_000_000.0) * 3.0;
+    let top_tools = summary
+        .top_tools
+        .iter()
+        .map(|t| {
+            let tool_usd =
+                (savings.saved_tokens_per_turn as f64 * t.calls as f64 / 1_000_000.0) * 3.0;
+            (format!("{}__{}", t.server, t.tool), t.calls, tool_usd)
+        })
+        .collect();
+    (savings, usd_saved, top_tools)
+}
+
+fn cmd_tui() -> anyhow::Result<()> {
+    let cfg = Config::load()?;
+    let cwd = std::env::current_dir().context("failed to read current working directory")?;
+    let project_link = ProjectLink::discover(&cwd);
+    let skill_paths = collect_skill_paths(&cfg, project_link.as_ref());
+    let scanned_skills = scan_skills(&skill_paths);
+
+    let cache = SchemaCache::open(&cfg.general.cache_db).ok();
+    let cache_tools_count = cache
+        .as_ref()
+        .and_then(|c| c.stats().ok())
+        .map(|s| s.mcp_tools_count)
+        .unwrap_or(0);
+
+    let summary = MetricsStore::open(&cfg.general.cache_db)
+        .and_then(|store| store.summary(20))
+        .unwrap_or_default();
+
+    let (savings, usd_saved, top_tools) = build_finops_metrics(&summary, cache_tools_count);
+
+    let mut calls_by_server: std::collections::HashMap<String, u64> =
+        std::collections::HashMap::new();
+    for stat in &summary.top_tools {
+        *calls_by_server.entry(stat.server.clone()).or_insert(0) += stat.calls;
+    }
+
+    let mut server_names: Vec<String> = cfg.mcp_servers.keys().cloned().collect();
+    server_names.sort();
+    let mcps: Vec<McpRow> = server_names
+        .into_iter()
+        .map(|name| {
+            let server_cfg = &cfg.mcp_servers[&name];
+            let tools_count = cache
+                .as_ref()
+                .and_then(|c| c.get_mcp_tools(&name).ok())
+                .map(|t| t.len())
+                .unwrap_or(0);
+            let calls = calls_by_server.get(&name).copied().unwrap_or(0);
+            McpRow {
+                name,
+                status: "configured".to_string(),
+                transport: server_cfg.effective_transport().to_string(),
+                tools_count,
+                calls,
+                uptime_secs: 0,
+            }
+        })
+        .collect();
+
+    let skills: Vec<SkillRow> = scanned_skills
+        .into_iter()
+        .map(|skill| {
+            let loaded = project_link
+                .as_ref()
+                .is_some_and(|pl| pl.skills.iter().any(|n| n == &skill.name));
+            SkillRow {
+                name: skill.name,
+                category: skill
+                    .tags
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "general".to_string()),
+                source: skill.path.display().to_string(),
+                loaded,
+                description: skill.description,
+            }
+        })
+        .collect();
+
+    let avg_latency_ms = if summary.top_tools.is_empty() || summary.total_calls == 0 {
+        0.0
+    } else {
+        let weighted: f64 = summary
+            .top_tools
+            .iter()
+            .map(|t| t.avg_ms * t.calls as f64)
+            .sum();
+        let total: u64 = summary.top_tools.iter().map(|t| t.calls).sum();
+        if total == 0 {
+            0.0
+        } else {
+            weighted / total as f64
+        }
+    };
+    let error_rate_percent = if summary.total_calls == 0 {
+        0.0
+    } else {
+        (summary.error_count as f64 / summary.total_calls as f64) * 100.0
+    };
+
+    let daemon_status = if cfg.daemon.effective_socket_path().exists() {
+        "running".to_string()
+    } else {
+        "standalone".to_string()
+    };
+
+    let state = TuiState {
+        mcps,
+        skills,
+        finops: FinOpsSummary {
+            total_calls: summary.total_calls,
+            tokens_saved: savings.total_tokens_saved,
+            usd_saved,
+            reduction_percent: savings.reduction_percent,
+            avg_latency_ms,
+            error_rate_percent,
+            top_tools,
+        },
+        daemon_status,
+        ..TuiState::default()
+    };
+
+    run_tui(state)
+}
+
+fn cmd_report(output: Option<PathBuf>) -> anyhow::Result<()> {
+    let cfg = Config::load()?;
+    let store = MetricsStore::open(&cfg.general.cache_db)?;
+    let summary = store.summary(10)?;
+    let cache = SchemaCache::open(&cfg.general.cache_db)?;
+    let stats = cache.stats()?;
+
+    let (savings, usd_saved, top_tools) = build_finops_metrics(&summary, stats.mcp_tools_count);
+
+    let html = generate_html_report(
+        "Conduit FinOps Report",
+        summary.total_calls,
+        savings.total_tokens_saved,
+        usd_saved,
+        &top_tools,
+    );
+
+    if let Some(path) = output {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).with_context(|| {
+                    format!("failed to create output directory {}", parent.display())
+                })?;
+            }
+        }
+        std::fs::write(&path, html)
+            .with_context(|| format!("failed to write report to {}", path.display()))?;
+        println!("Report written to {}", path.display());
+    } else {
+        print!("{html}");
+    }
+
+    Ok(())
+}
+
+fn cmd_registry(query: String, json_output: bool) -> anyhow::Result<()> {
+    let results = search_registry(&query);
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&results)?);
+        return Ok(());
+    }
+
+    if results.is_empty() {
+        println!("No matching MCP servers found in built-in registry.");
+        return Ok(());
+    }
+
+    println!(
+        "{:<16} {:<10} {:<24} DESCRIPTION",
+        "NAME", "COMMAND", "TAGS"
+    );
+    for entry in results {
+        let tags = entry.tags.join(",");
+        println!(
+            "{:<16} {:<10} {:<24} {}",
+            entry.name, entry.command, tags, entry.description
+        );
+    }
+
+    Ok(())
+}
+
+fn cmd_catalog_export(format: String) -> anyhow::Result<()> {
+    let cfg = Config::load()?;
+    let cwd = std::env::current_dir().context("failed to read current working directory")?;
+    let project_link = ProjectLink::discover(&cwd);
+    let skill_paths = collect_skill_paths(&cfg, project_link.as_ref());
+    let skills = scan_skills(&skill_paths);
+
+    match format.trim().to_ascii_lowercase().as_str() {
+        "json" => println!("{}", export_catalog_json(&skills)?),
+        "markdown" | "md" => print!("{}", export_catalog_markdown(&skills)),
+        "csv" => print!("{}", export_catalog_csv(&skills)),
+        other => anyhow::bail!(
+            "unsupported catalog export format '{other}' (expected json, markdown, or csv)"
+        ),
+    }
+
+    Ok(())
 }
