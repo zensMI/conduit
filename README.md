@@ -8,17 +8,18 @@ Conduit discovers and loads Markdown skills on demand, lazy-spawns stdio/HTTP/SS
 
 ---
 
-## Features (`v0.5.0`)
+## Features (`v1.0.0`)
 
 - **100% Global by Default**: Global config (`~/.config/conduit/config.toml`), skills catalog, SQLite FTS5 cache (`~/.local/share/conduit/catalog.db`), and file logs (`~/.local/state/conduit/conduit.log`).
 - **Optional Project Link (`conduit.md` / `.conduit.md` / `conduit.local.md`)**: Hierarchical discovery up to `.git` root, `.env`/`.env.local` loading, `strict: true` isolation, stack auto-detection (`conduit init --detect`), and virtual `project` skill.
 - **Multi-Transport MCP Support**: Stdio (`npx`, `uvx`, native binaries), Streamable HTTP (`transport = "http"`), and classic SSE (`transport = "sse"`) with `${VAR}` header expansion, plus full **MCP Resources** (`resources/list`, `resources/read`) and **MCP Prompts** (`prompts/list`, `prompts/get`).
-- **Resilient Process Supervisor**: Dedicated process groups (`setpgid`), Linux `PR_SET_PDEATHSIG`, 100-line `stderr` ring buffer, auto-restart with exponential backoff, Circuit Breaker, `max_inflight` semaphore, `eager` pre-warming, keep-alive (`idle_timeout_secs = 0`), healthcheck `ping`, `cwd`, and `env_clear`.
-- **Hybrid Search & Live Watch Mode**: SQLite FTS5 + `nucleo-matcher` fuzzy scoring, incremental indexing (`mtime` + SHA-256), `.conduitignore`, skill linter, *"Did you mean?"* suggestions, `requires` dependencies, `deprecated`/`replaced_by`, `{{var}}` templating, `max_tokens` budgeting, and live `SkillWatcher` hot-reload.
-- **Smart Routing Middleware**: `allow_tools`/`deny_tools` globs, read-only `ResponseCache` with TTL, smart output truncation (saving oversized outputs to disk), `default_args`/`locked_args`, and `fallback_server` failover.
-- **Security & Governance**: Automatic secret/JWT redaction in outputs & logs, immutable SHA-256 hash-chained `audit.jsonl`, `PolicyEngine` (`--read-only` + per-MCP/global RPM rate limiting), Tool Poisoning / Schema Drift detection (`drift_alerts`), and `conduit security audit`.
-- **Observability & Token FinOps**: SQLite `MetricsStore` (P50/P95/P99 latency, cold starts, cache hits, top tools), Prometheus `/metrics`, Token & USD FinOps savings (`conduit stats --tokens`), structured JSON logs, and JSON-RPC Session Record & Replay (`--record` / `conduit replay`).
-- **Multi-Client Daemon & HTTP Server Mode**: Shared Unix Domain Socket daemon (`conduit daemon start`, `conduit serve --attach`, `systemd` unit) and Streamable HTTP server (`conduit serve --http 127.0.0.1:8787` with `/healthz`, `/readyz`, `/metrics`, `POST /mcp`, Bearer auth, and CORS).
+- **Resilient Process Supervisor & Cross-Platform Services**: Dedicated process groups (`setpgid`), Linux `PR_SET_PDEATHSIG`, 100-line `stderr` ring buffer, auto-restart with exponential backoff, Circuit Breaker, `max_inflight` semaphore, `eager` pre-warming, keep-alive (`idle_timeout_secs = 0`), healthcheck `ping`, `cwd`, `env_clear`, and service installers for Linux (`systemd`), macOS (`launchd` plist), and Windows (`sc.exe` PowerShell script).
+- **Hybrid Semantic Search & Live Watch Mode**: Combines SQLite FTS5 BM25, `nucleo-matcher` fuzzy scoring, local semantic vector indexing (`SemanticIndex`) with Reciprocal Rank Fusion (**RRF**), and domain synonym expansion; plus incremental indexing (`mtime` + SHA-256), `.conduitignore`, skill linter, *"Did you mean?"* suggestions, `requires` dependencies, `deprecated`/`replaced_by`, `{{var}}` templating, `max_tokens` budgeting, and live `SkillWatcher` hot-reload.
+- **Smart Routing Middleware & Plugins**: `allow_tools`/`deny_tools` globs, read-only `ResponseCache` with TTL, smart output truncation (saving oversized outputs to disk), `default_args`/`locked_args`, `fallback_server` failover, and extensible **Plugins (WASM/WASI + Shell)** via a JSON-over-stdio ABI (`PreCall`, `PostCall`, `OnSessionStart`, `OnMcpActivate` hooks).
+- **Security, Sandboxing & Secret URIs**: OS-level child process **Sandboxing** (`bwrap` / Bubblewrap, Linux Landlock, macOS Seatbelt), **Secret URIs** (`op://`, `bw://`, `vault://`, `keyring://`) resolved dynamically at spawn time, automatic secret/JWT redaction in outputs & logs, immutable SHA-256 hash-chained `audit.jsonl`, `PolicyEngine` (`--read-only`, EnterprisePolicy, per-MCP/global RPM rate limiting), Tool Poisoning / Schema Drift detection (`drift_alerts`), prompt-injection warnings, and `conduit security audit`.
+- **Observability, TUI, Embedded Web UI & HTML Reports**: Interactive terminal dashboard (`conduit tui`), static HTML FinOps dashboard (`conduit report`), **Embedded Web UI** (`GET /` plus `/api/status`, `/api/skills`, `/api/metrics`), SQLite `MetricsStore` (P50/P95/P99 latency, cold starts, cache hits, top tools), Prometheus `/metrics`, Token & USD FinOps savings (`conduit stats --tokens`), structured JSON logs, and JSON-RPC Session Record & Replay (`--record` / `conduit replay`).
+- **Multi-Client Daemon & HTTP Server Mode**: Shared Unix Domain Socket daemon (`conduit daemon start`, `conduit serve --attach`, cross-platform `conduit daemon install-service`) and Streamable HTTP server (`conduit serve --http 127.0.0.1:8787` with `GET /` Embedded Web UI, `/healthz`, `/readyz`, `/metrics`, `POST /mcp`, Bearer auth, and CORS).
+- **Built-in MCP Registry & Catalog Export**: Discover popular MCP servers via `conduit registry [query] [--json]` and export discovered skills in JSON, Markdown, or CSV via `conduit catalog-export --format <json|markdown|csv>`.
 
 ---
 
@@ -67,18 +68,38 @@ conduit import --apply   # migrate existing MCP configs into Conduit
 
 | Command | Description |
 | :--- | :--- |
-| `conduit serve [--attach] [--read-only] [--http <addr>] [--http-token <tok>] [--record <path>]` | Start MCP router (stdio, daemon-attached, or Streamable HTTP) |
-| `conduit daemon <start\|stop\|status\|install-service>` | Manage the shared multi-client Unix socket daemon & systemd unit |
+| `conduit serve [--attach] [--read-only] [--http <addr>] [--http-token <tok>] [--record <path>]` | Start MCP router (stdio, daemon-attached, or Streamable HTTP + Embedded Web UI at `GET /`) |
+| `conduit daemon <start\|stop\|status\|install-service>` | Manage the shared multi-client Unix socket daemon & service files (`--platform auto\|systemd\|launchd\|windows`, `--output`) |
+| `conduit tui` | Launch the interactive terminal UI dashboard (Active MCPs, Skills, Logs, FinOps & Metrics) |
+| `conduit report [-o <path>]` | Generate a static HTML FinOps & tool usage dashboard report (stdout or file) |
+| `conduit registry [query] [--json]` | Search the built-in MCP server registry |
+| `conduit catalog-export [--format json\|markdown\|csv]` | Export discovered skills catalog to JSON, Markdown, or CSV |
 | `conduit install / uninstall <claude\|gemini\|opencode\|codex\|cursor\|all>` | Register or unregister Conduit in AI CLI configs (with `.bak` backup) |
 | `conduit import [--apply] [--json]` | Discover & migrate existing MCP configs into `~/.config/conduit/config.toml` |
 | `conduit index` | Pre-index MCP tool schemas & incrementally sync skills into SQLite FTS5 |
 | `conduit init [--detect] [--name <name>] [--force]` | Create a `conduit.md` (with optional stack auto-detection) |
-| `conduit search <query> [--kind all\|skill\|mcp] [--limit N] [--json]` | Test hybrid catalog search from the CLI |
+| `conduit search <query> [--kind all\|skill\|mcp] [--limit N] [--json]` | Test hybrid semantic + FTS5 + fuzzy catalog search from the CLI |
 | `conduit call <server> <tool> [--args '{...}'] [--json]` | Invoke an MCP tool directly from the CLI |
 | `conduit stats [--tokens] [--top N] [--json]` | View latency percentiles (P50/P95/P99), top tools, and Token/USD FinOps savings |
 | `conduit replay <session.jsonl> [--json]` | Replay recorded JSON-RPC sessions in-process |
 | `conduit security audit [--json]` | Audit security posture & verify `audit.jsonl` SHA-256 hash chain |
 | `conduit doctor / status / validate / lint-skills / inspect / bench / logs / info / completions` | Diagnostics, validation, benchmarking, log streaming, and shell completions |
+
+---
+
+## Ecosystem (`v1.0.0`)
+
+- **Editor Integrations**:
+  - [`integrations/vscode/`](integrations/vscode/README.md) — VS Code extension with status bar indicator, catalog tree view, HybridSearch QuickPick, and daemon lifecycle commands.
+  - [`integrations/neovim/`](integrations/neovim/README.md) — Neovim plugin (`conduit.nvim`) providing `:ConduitStatus` and `:ConduitSearch` (Telescope + `vim.ui.select`).
+- **Native Language Bindings**:
+  - [`bindings/python/`](bindings/python/README.md) — `conduit-mcp` Python bindings (PyO3 / `maturin`) exposing `search_skills` and `ConduitClient`.
+  - [`bindings/node/`](bindings/node/README.md) — `@conduit-mcp/native` Node.js / TypeScript bindings (`napi-rs`) exposing `searchSkills` and `ConduitClient`.
+- **Packaging, Schemas, Templates & Docs**:
+  - [`packaging/`](packaging/) — Install scripts (`install.sh`, `install.ps1`), nFPM `.deb`/`.rpm` config (`nfpm.yaml`), AUR `PKGBUILD`, and Homebrew formula.
+  - [`schemas/conduit-config.schema.json`](schemas/conduit-config.schema.json) — JSON Schema (draft 2020-12) for `config.toml` editor validation.
+  - [`templates/`](templates/) — Starter `.conduit.md` templates (`rust`, `nextjs`, `python-ai`, `go`, `devops-k8s`).
+  - [`docs/`](docs/book.toml) — mdBook documentation (Introduction, Client Migration Guide, and MCP Protocol Conformance).
 
 ---
 

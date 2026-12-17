@@ -1,0 +1,11 @@
+[book]
+title = "Conduit Documentation"
+authors = ["Emilio N. Silva"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/zensMI/conduit"
+edit-url-template = "https://github.com/zensMI/conduit/edit/main/docs/{path}"
