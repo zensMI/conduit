@@ -1,0 +1,34 @@
+{
+  "name": "@conduit-mcp/native",
+  "version": "1.0.0",
+  "description": "Node.js native bindings (napi-rs) for Conduit, the Global Meta-MCP Router",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zensMI/conduit.git"
+  },
+  "main": "index.js",
+  "types": "index.d.ts",
+  "napi": {
+    "name": "conduit",
+    "triples": {
+      "defaults": true,
+      "additional": [
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "napi build --platform --release",
+    "build:debug": "napi build --platform",
+    "artifacts": "napi artifacts"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

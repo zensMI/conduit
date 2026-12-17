@@ -1,0 +1,33 @@
+name: "conduit"
+arch: "${NFPM_ARCH}"
+platform: "linux"
+version: "${NFPM_VERSION}"
+section: "devel"
+priority: "optional"
+maintainer: "Emilio N. Silva <https://github.com/zensMI/conduit>"
+description: |
+  Global Meta-MCP Router in Rust with FTS5/fuzzy skill & tool search,
+  lazy-spawning, and TTL auto-shutdown.
+vendor: "Conduit"
+homepage: "https://github.com/zensMI/conduit"
+license: "MIT"
+contents:
+  - src: "${CONDUIT_BIN_PATH}"
+    dst: "/usr/bin/conduit"
+    file_info:
+      mode: 0755
+  - src: "LICENSE"
+    dst: "/usr/share/licenses/conduit/LICENSE"
+    file_info:
+      mode: 0644
+  - src: "README.md"
+    dst: "/usr/share/doc/conduit/README.md"
+    file_info:
+      mode: 0644
+overrides:
+  deb:
+    depends:
+      - ca-certificates
+  rpm:
+    depends:
+      - ca-certificates

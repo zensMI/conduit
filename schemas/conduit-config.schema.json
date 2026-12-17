@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/zensMI/conduit/main/schemas/conduit-config.schema.json",
+  "title": "Conduit Configuration",
+  "description": "Official JSON Schema for ~/.config/conduit/config.toml",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "general": {
+      "$ref": "#/$defs/GeneralConfig"
+    },
+    "skills": {
+      "$ref": "#/$defs/SkillsConfig"
+    },
+    "daemon": {
+      "$ref": "#/$defs/DaemonConfig"
+    },
+    "security": {
+      "$ref": "#/$defs/SecurityConfig"
+    },
+    "observability": {
+      "$ref": "#/$defs/ObservabilityConfig"
+    },
+    "mcp_servers": {
+      "description": "Map of configured downstream MCP servers keyed by server name.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/McpServerConfig"
+      }
+    },
+    "servers": {
+      "description": "Alias for mcp_servers.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/McpServerConfig"
+      }
+    },
+    "mcp": {
+      "description": "Alias for mcp_servers.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/McpServerConfig"
+      }
+    }
+  },
+  "$defs": {
+    "GeneralConfig": {
+      "type": "object",
+      "description": "General daemon and storage settings.",
+      "additionalProperties": false,
+      "properties": {
+        "default_idle_timeout_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 300,
+          "description": "Default idle TTL in seconds before shutting down inactive MCP child processes (0 disables auto-shutdown)."
+        },
+        "log_level": {
+          "type": "string",
+          "enum": ["trace", "debug", "info", "warn", "error"],
+          "default": "info",
+          "description": "Minimum log verbosity level."
+        },
+        "cache_db": {
+          "type": "string",
+          "default": "~/.local/share/conduit/catalog.db",
+          "description": "Path to the SQLite FTS5 catalog and metrics database."
+        },
+        "log_file": {
+          "type": "string",
+          "default": "~/.local/state/conduit/conduit.log",
+          "description": "Path to the Conduit runtime log file."
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 65536,
+          "description": "Maximum inline tool output size in bytes before oversized output is spilled to disk."
+        },
+        "default_cache_ttl_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Default response cache TTL in seconds for read-only MCP tool calls."
+        }
+      }
+    },
+    "SkillsConfig": {
+      "type": "object",
+      "description": "Markdown skill discovery settings.",
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": ["~/.config/conduit/skills"],
+          "description": "Directories scanned recursively for SKILL.md and *.md skill files."
+        }
+      }
+    },
+    "DaemonConfig": {
+      "type": "object",
+      "description": "Background daemon IPC, Streamable HTTP server, and hibernation settings.",
+      "additionalProperties": false,
+      "properties": {
+        "socket_path": {
+          "type": "string",
+          "default": "~/.local/state/conduit/conduit.sock",
+          "description": "Unix domain socket path for `conduit daemon` and `conduit serve --attach`."
+        },
+        "idle_hibernate_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional idle timeout in seconds before the daemon hibernates when zero clients are connected."
+        },
+        "http_bind": {
+          "type": "string",
+          "description": "Optional socket address (e.g. 127.0.0.1:8787) for Streamable HTTP mode."
+        },
+        "http_token": {
+          "type": "string",
+          "description": "Optional Bearer token for /mcp and /metrics (supports ${VAR} env expansion)."
+        }
+      }
+    },
+    "SecurityConfig": {
+      "type": "object",
+      "description": "Security policy, secret redaction, immutable audit log, and rate limiting.",
+      "additionalProperties": false,
+      "properties": {
+        "read_only_mode": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, blocks non-read-only tool calls across all MCP servers."
+        },
+        "redact_secrets": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically redact API keys, tokens, and JWTs from tool outputs and logs."
+        },
+        "detect_tool_poisoning": {
+          "type": "boolean",
+          "default": true,
+          "description": "Detect suspicious prompt-injection patterns and schema drift in MCP tool definitions."
+        },
+        "audit_log_path": {
+          "type": "string",
+          "description": "Optional path to immutable SHA-256 hash-chained audit.jsonl file."
+        },
+        "max_calls_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Global maximum MCP tool calls allowed per minute."
+        }
+      }
+    },
+    "ObservabilityConfig": {
+      "type": "object",
+      "description": "Metrics retention, structured logging, and session recording settings.",
+      "additionalProperties": false,
+      "properties": {
+        "metrics_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable recording tool call latency and FinOps token savings into SQLite."
+        },
+        "metrics_retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30,
+          "description": "Number of days to retain metrics rows."
+        },
+        "log_format": {
+          "type": "string",
+          "enum": ["text", "json"],
+          "default": "text",
+          "description": "Output format for Conduit runtime logs."
+        },
+        "record_session_path": {
+          "type": "string",
+          "description": "Optional JSONL path to record inbound/outbound JSON-RPC sessions."
+        }
+      }
+    },
+    "McpServerConfig": {
+      "type": "object",
+      "description": "Configuration for a managed downstream MCP server.",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "default": "",
+          "description": "Executable name or path for stdio MCP servers."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "CLI arguments passed to the stdio MCP command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Environment variables injected into the server (supports ${VAR} expansion)."
+        },
+        "idle_timeout_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-server idle TTL override in seconds (0 keeps the server alive permanently)."
+        },
+        "description": {
+          "type": "string",
+          "default": "",
+          "description": "Human-readable description indexed by HybridSearch."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Categorization tags for search and category browsing."
+        },
+        "transport": {
+          "type": "string",
+          "enum": ["stdio", "http", "sse"],
+          "default": "stdio",
+          "description": "MCP transport protocol."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Endpoint URL for http or sse transports (supports ${VAR} expansion)."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "HTTP headers sent with http/sse requests (supports ${VAR} expansion)."
+        },
+        "init_timeout_secs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Timeout in seconds for MCP initialize handshake."
+        },
+        "call_timeout_secs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Timeout in seconds for individual tool calls."
+        },
+        "max_restarts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum automatic restart attempts on unexpected exit."
+        },
+        "circuit_breaker_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Consecutive failures before opening the server circuit breaker."
+        },
+        "circuit_breaker_cooldown_secs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Cooldown in seconds before half-open retry after circuit breaker trips."
+        },
+        "healthcheck_interval_secs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Interval in seconds between background MCP ping healthchecks."
+        },
+        "allow_tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Glob patterns of allowed tool names (empty allows all unless denied)."
+        },
+        "deny_tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Glob patterns of denied tool names (takes precedence over allow_tools)."
+        },
+        "cache_ttl_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-server ResponseCache TTL override in seconds."
+        },
+        "rate_limit_rpm": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Per-server maximum tool calls per minute."
+        },
+        "fallback_server": {
+          "type": "string",
+          "description": "Name of another configured MCP server to fail over to on error."
+        },
+        "locked_args": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {},
+          "description": "Tool arguments forcibly injected/overwritten on every call."
+        },
+        "default_args": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {},
+          "description": "Default tool arguments applied when omitted by the caller."
+        },
+        "max_inflight": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum concurrent in-flight requests to this server."
+        },
+        "eager": {
+          "type": "boolean",
+          "default": false,
+          "description": "Pre-warm this MCP server at router/daemon startup instead of lazy-spawning."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory for spawning the stdio child process."
+        },
+        "env_clear": {
+          "type": "boolean",
+          "default": false,
+          "description": "Clear inherited environment variables before applying `env`."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,127 @@
+{
+  "name": "conduit-vscode",
+  "displayName": "Conduit MCP Hub",
+  "description": "Manage Conduit skills, lazy-spawned MCP servers, and HybridSearch directly from VS Code.",
+  "version": "1.0.0",
+  "publisher": "conduit",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zensMI/conduit.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "mcp",
+    "conduit",
+    "ai",
+    "skills",
+    "model-context-protocol"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "conduit.status",
+        "title": "Conduit: Show Status",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "conduit.search",
+        "title": "Conduit: Search Skills & MCP Tools",
+        "icon": "$(search)"
+      },
+      {
+        "command": "conduit.refresh",
+        "title": "Conduit: Refresh MCP Tree",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "conduit.startDaemon",
+        "title": "Conduit: Start Background Daemon",
+        "icon": "$(play)"
+      },
+      {
+        "command": "conduit.stopDaemon",
+        "title": "Conduit: Stop Background Daemon",
+        "icon": "$(stop)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "conduit",
+          "title": "Conduit",
+          "icon": "$(plug)"
+        }
+      ]
+    },
+    "views": {
+      "conduit": [
+        {
+          "id": "conduit.mcpServers",
+          "name": "MCP Hub & Catalog"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "conduit.refresh",
+          "when": "view == conduit.mcpServers",
+          "group": "navigation"
+        },
+        {
+          "command": "conduit.search",
+          "when": "view == conduit.mcpServers",
+          "group": "navigation"
+        },
+        {
+          "command": "conduit.status",
+          "when": "view == conduit.mcpServers",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Conduit",
+      "properties": {
+        "conduit.binaryPath": {
+          "type": "string",
+          "default": "conduit",
+          "description": "Path to the conduit CLI executable."
+        },
+        "conduit.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "Background refresh interval in seconds for the status bar (0 disables polling)."
+        },
+        "conduit.searchLimit": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum number of results returned by Conduit: Search."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

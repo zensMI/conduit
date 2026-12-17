@@ -1,0 +1,17 @@
+[package]
+name = "conduit-node"
+version = "1.0.0"
+edition = "2021"
+description = "Node.js native bindings (napi-rs) for the Conduit Global Meta-MCP Router"
+license = "MIT"
+repository = "https://github.com/zensMI/conduit"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+conduit = { path = "../.." }
+napi = { version = "2", default-features = false, features = ["napi8", "tokio_rt"] }
+napi-derive = "2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }

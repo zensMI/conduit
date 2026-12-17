@@ -1,0 +1,32 @@
+# Maintainer: Emilio N. Silva <https://github.com/zensMI/conduit>
+pkgname=conduit-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Global Meta-MCP Router in Rust with FTS5/fuzzy skill & tool search, lazy-spawning, and TTL auto-shutdown"
+arch=('x86_64' 'aarch64')
+url="https://github.com/zensMI/conduit"
+license=('MIT')
+provides=('conduit')
+conflicts=('conduit')
+depends=('gcc-libs' 'glibc')
+
+source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.gz::https://github.com/zensMI/conduit/releases/download/v${pkgver}/conduit-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.gz::https://github.com/zensMI/conduit/releases/download/v${pkgver}/conduit-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/conduit" "${pkgdir}/usr/bin/conduit"
+
+  if [ -f "${srcdir}/LICENSE" ]; then
+    install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+
+  install -d "${pkgdir}/usr/share/bash-completion/completions"
+  install -d "${pkgdir}/usr/share/zsh/site-functions"
+  install -d "${pkgdir}/usr/share/fish/vendor_completions.d"
+
+  "${pkgdir}/usr/bin/conduit" completions bash > "${pkgdir}/usr/share/bash-completion/completions/conduit"
+  "${pkgdir}/usr/bin/conduit" completions zsh > "${pkgdir}/usr/share/zsh/site-functions/_conduit"
+  "${pkgdir}/usr/bin/conduit" completions fish > "${pkgdir}/usr/share/fish/vendor_completions.d/conduit.fish"
+}

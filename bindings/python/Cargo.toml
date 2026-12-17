@@ -1,0 +1,17 @@
+[package]
+name = "conduit-py"
+version = "1.0.0"
+edition = "2021"
+description = "Python bindings (PyO3) for the Conduit Global Meta-MCP Router"
+license = "MIT"
+repository = "https://github.com/zensMI/conduit"
+
+[lib]
+name = "conduit_mcp"
+crate-type = ["cdylib"]
+
+[dependencies]
+conduit = { path = "../.." }
+pyo3 = { version = "0.22", features = ["extension-module"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }

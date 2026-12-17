@@ -1,0 +1,27 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "conduit-mcp"
+version = "1.0.0"
+description = "Python bindings for Conduit, the Global Meta-MCP Router"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["mcp", "conduit", "ai", "skills", "json-rpc"]
+classifiers = [
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+]
+
+[project.urls]
+Homepage = "https://github.com/zensMI/conduit"
+Repository = "https://github.com/zensMI/conduit"
+
+[tool.maturin]
+bindings = "pyo3"
+module-name = "conduit_mcp"
+features = ["pyo3/extension-module"]
