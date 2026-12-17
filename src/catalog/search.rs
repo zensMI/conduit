@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
@@ -148,6 +148,98 @@ impl<'a> HybridSearch<'a> {
         });
         results.truncate(limit);
         results
+    }
+
+    /// Suggests up to `limit` closest skill names for a misspelled/missing skill name
+    /// using `nucleo-matcher` fuzzy scoring combined with typo edit-distance ranking.
+    pub fn suggest_skill_names(&self, missing_name: &str, limit: usize) -> Vec<String> {
+        let trimmed = missing_name.trim();
+        if limit == 0 || trimmed.is_empty() {
+            return Vec::new();
+        }
+
+        let mut candidate_names: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        if self.project_link.is_some() && seen.insert("project".to_string()) {
+            candidate_names.push("project".to_string());
+        }
+        for skill in self.skills {
+            if seen.insert(skill.name.clone()) {
+                candidate_names.push(skill.name.clone());
+            }
+        }
+        if candidate_names.is_empty() {
+            return Vec::new();
+        }
+
+        let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
+        let mut utf32_buf = Vec::new();
+        let full_pattern = Pattern::new(
+            trimmed,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        let token_patterns: Vec<Pattern> = trimmed
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.chars().count() >= 2)
+            .map(|tok| {
+                Pattern::new(
+                    tok,
+                    CaseMatching::Ignore,
+                    Normalization::Smart,
+                    AtomKind::Fuzzy,
+                )
+            })
+            .collect();
+
+        let query_lower = trimmed.to_ascii_lowercase();
+        let query_len = query_lower.chars().count();
+        let max_edits = match query_len {
+            0..=3 => 1,
+            4..=8 => 2,
+            _ => 3,
+        };
+
+        let mut scored: Vec<(i64, usize, String)> = Vec::new();
+        for name in candidate_names {
+            let full_fuzzy = full_pattern
+                .score(Utf32Str::new(&name, &mut utf32_buf), &mut matcher)
+                .unwrap_or(0) as i64;
+
+            let token_fuzzy: i64 = token_patterns
+                .iter()
+                .filter_map(|pat| {
+                    pat.score(Utf32Str::new(&name, &mut utf32_buf), &mut matcher)
+                        .map(i64::from)
+                })
+                .sum();
+
+            let dist = damerau_levenshtein(&query_lower, &name.to_ascii_lowercase());
+            if full_fuzzy == 0 && token_fuzzy == 0 && dist > max_edits {
+                continue;
+            }
+
+            let edit_bonus = if dist <= max_edits {
+                ((max_edits + 1 - dist) as i64) * 100
+            } else {
+                0
+            };
+            let composite = full_fuzzy * 10 + token_fuzzy * 3 + edit_bonus;
+            scored.push((composite, dist, name));
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, name)| name)
+            .collect()
     }
 
     fn collect_fts_scores(
@@ -349,6 +441,46 @@ fn shares_any_tag(item_tags: &[String], boost_tags: &[String]) -> bool {
         .any(|t| boost_tags.iter().any(|b| t.eq_ignore_ascii_case(b)))
 }
 
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let n = a_chars.len();
+    let m = b_chars.len();
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
+            let mut val = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1
+                && j > 1
+                && a_chars[i - 1] == b_chars[j - 2]
+                && a_chars[i - 2] == b_chars[j - 1]
+            {
+                val = val.min(d[i - 2][j - 2] + cost);
+            }
+            d[i][j] = val;
+        }
+    }
+
+    d[n][m]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +495,7 @@ mod tests {
             tags: tags.iter().map(|s| s.to_string()).collect(),
             path: PathBuf::from(format!("/skills/{name}.md")),
             content: format!("# {name}\n\n{desc}\n"),
+            ..Default::default()
         }
     }
 
@@ -374,6 +507,7 @@ mod tests {
             idle_timeout_secs: None,
             description: desc.to_string(),
             tags: tags.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         }
     }
 
@@ -501,5 +635,43 @@ Always use read replicas for analytics queries.
         // Without project_link, loading "project" returns an error.
         let no_proj = load_skills(&["project".to_string()], &skills, None);
         assert!(no_proj[0].1.is_err());
+    }
+
+    #[test]
+    fn suggest_skill_names_handles_typos_limits_and_project_link() {
+        let skills = vec![
+            make_skill("rust-async", "Tokio async patterns", &["rust"]),
+            make_skill("tokio-patterns", "Structured concurrency", &["tokio"]),
+            make_skill("sql-tuning", "Query optimization", &["sql"]),
+            make_skill("git-tips", "Clean git history", &["git"]),
+        ];
+        let servers = HashMap::new();
+        let project_link = ProjectLink::parse(
+            PathBuf::from("/repo/conduit.md"),
+            "---\nproject: demo\n---\nNotes.\n",
+        )
+        .unwrap();
+
+        let engine = HybridSearch::new(None, &skills, &servers, Some(&project_link));
+
+        // Missing char / subsequence typo
+        let s1 = engine.suggest_skill_names("rst-async", 3);
+        assert_eq!(s1.first().map(String::as_str), Some("rust-async"));
+
+        // Transposition typo
+        let s2 = engine.suggest_skill_names("rust-asnyc", 3);
+        assert_eq!(s2.first().map(String::as_str), Some("rust-async"));
+
+        // Extra char typo
+        let s3 = engine.suggest_skill_names("sql-tunning", 3);
+        assert_eq!(s3.first().map(String::as_str), Some("sql-tuning"));
+
+        // Typo for virtual "project" skill
+        let s4 = engine.suggest_skill_names("projct", 2);
+        assert_eq!(s4.first().map(String::as_str), Some("project"));
+
+        // Unrelated gibberish returns empty
+        assert!(engine.suggest_skill_names("zzzzzzzzzz", 3).is_empty());
+        assert!(engine.suggest_skill_names("rust-async", 0).is_empty());
     }
 }

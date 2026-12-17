@@ -1,7 +1,10 @@
 pub mod catalog;
 pub mod config;
+pub mod daemon;
+pub mod observability;
 pub mod project_link;
 pub mod protocol;
 pub mod router;
+pub mod security;
 pub mod supervisor;
 pub mod telemetry;

@@ -1,7 +1,9 @@
 pub mod child;
+pub mod http;
 pub mod pool;
 pub mod reaper;
 
 pub use child::ChildProcess;
-pub use pool::{EffectiveServerConfig, McpPool};
+pub use http::{HttpMcpClient, HttpTransport};
+pub use pool::{CircuitState, EffectiveServerConfig, McpClient, McpPool, ServerStatusSnapshot};
 pub use reaper::{reap_once, spawn_reaper};

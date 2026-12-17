@@ -275,6 +275,7 @@ Project instructions for the e2e test.
             idle_timeout_secs: Some(60),
             description: "Workspace helper service".to_string(),
             tags: vec!["helper".to_string()],
+            ..Default::default()
         },
     );
 
@@ -291,6 +292,7 @@ Project instructions for the e2e test.
             idle_timeout_secs: Some(60),
             description: "Workspace helper service".to_string(),
             tags: vec!["misc".to_string()],
+            ..Default::default()
         },
     );
 
@@ -357,7 +359,11 @@ Project instructions for the e2e test.
             "hub_search",
             "hub_load_skills",
             "hub_activate_mcp",
-            "hub_call"
+            "hub_call",
+            "hub_batch_call",
+            "hub_deactivate_mcp",
+            "hub_status",
+            "hub_list_categories"
         ]
     );
 
@@ -523,7 +529,7 @@ Project instructions for the e2e test.
     let list_after: ToolsListResult =
         serde_json::from_value(list_after_resp.result.unwrap()).unwrap();
     let after_names: Vec<&str> = list_after.tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(after_names.len(), 6);
+    assert_eq!(after_names.len(), 10);
     assert!(after_names.contains(&"mock_srv__echo"));
     assert!(after_names.contains(&"mock_srv__env_check"));
 
@@ -612,6 +618,7 @@ mcps:
             idle_timeout_secs: Some(60),
             description: "Lazy mock".to_string(),
             tags: vec![],
+            ..Default::default()
         },
     );
 

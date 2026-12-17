@@ -1,6 +1,6 @@
 [package]
 name = "conduit"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "Global Meta-MCP Router in Rust with FTS5/fuzzy skill & tool search, lazy-spawning, and TTL auto-shutdown"
 license = "MIT"
@@ -27,6 +27,11 @@ thiserror = "2"
 libc = "0.2"
 nix = { version = "0.29", features = ["signal", "process"] }
 sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+futures-util = "0.3"
+notify = "7"
+globset = "0.4"
+clap_complete = "4"
 
 [dev-dependencies]
 tempfile = "3"

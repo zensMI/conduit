@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -48,9 +48,9 @@ pub struct ServerCapabilities {
     pub tools: Option<ToolsCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logging: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompts: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Value>,
 }
 
@@ -74,6 +74,36 @@ pub struct InitializeResult {
     pub instructions: Option<String>,
 }
 
+/// Behavioral hints describing an MCP tool's side-effect profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolAnnotations {
+    #[serde(
+        rename = "readOnlyHint",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub read_only_hint: Option<bool>,
+    #[serde(
+        rename = "destructiveHint",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub destructive_hint: Option<bool>,
+    #[serde(
+        rename = "idempotentHint",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub idempotent_hint: Option<bool>,
+    #[serde(
+        rename = "openWorldHint",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub open_world_hint: Option<bool>,
+}
+
 /// Metadata describing an MCP tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
@@ -83,7 +113,7 @@ pub struct Tool {
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub annotations: Option<Value>,
+    pub annotations: Option<ToolAnnotations>,
 }
 
 /// Result returned by `tools/list`.
@@ -120,6 +150,98 @@ pub enum ToolContent {
     },
     #[serde(rename = "resource")]
     Resource { resource: Value },
+}
+
+pub type ContentItem = ToolContent;
+
+/// Metadata describing an MCP resource.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resource {
+    pub uri: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(rename = "mimeType", default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+/// Result returned by `resources/list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListResourcesResult {
+    pub resources: Vec<Resource>,
+}
+
+/// Parameters for `resources/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadResourceParams {
+    pub uri: String,
+}
+
+/// Contents of an MCP resource returned by `resources/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceContents {
+    pub uri: String,
+    #[serde(rename = "mimeType", default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+}
+
+/// Result returned by `resources/read`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadResourceResult {
+    pub contents: Vec<ResourceContents>,
+}
+
+/// Argument definition for an MCP prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptArgument {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+}
+
+/// Metadata describing an MCP prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prompt {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Vec<PromptArgument>>,
+}
+
+/// Result returned by `prompts/list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListPromptsResult {
+    pub prompts: Vec<Prompt>,
+}
+
+/// Parameters for `prompts/get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetPromptParams {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<BTreeMap<String, String>>,
+}
+
+/// Message returned inside `GetPromptResult`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptMessage {
+    pub role: String,
+    pub content: ContentItem,
+}
+
+/// Result returned by `prompts/get`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetPromptResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub messages: Vec<PromptMessage>,
 }
 
 /// Result returned by `tools/call`.
@@ -256,6 +378,30 @@ mod tests {
         let parsed_list: ToolsListResult = serde_json::from_value(list_json).unwrap();
         assert_eq!(parsed_list, list);
 
+        let annotated_json = json!({
+            "name": "delete_file",
+            "inputSchema": { "type": "object" },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            }
+        });
+        let annotated: Tool = serde_json::from_value(annotated_json).unwrap();
+        assert_eq!(
+            annotated.annotations,
+            Some(ToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(true),
+                idempotent_hint: Some(false),
+                open_world_hint: Some(false),
+            })
+        );
+        let serialized_annotated = serde_json::to_value(&annotated).unwrap();
+        assert_eq!(serialized_annotated["annotations"]["destructiveHint"], true);
+        assert_eq!(serialized_annotated["annotations"]["readOnlyHint"], false);
+
         let call_json = json!({
             "name": "search",
             "arguments": { "query": "github" }
@@ -301,5 +447,97 @@ mod tests {
 
         let rpc_tool: JsonRpcError = McpError::ToolNotFound("missing".into()).into();
         assert_eq!(rpc_tool.code, INVALID_PARAMS);
+    }
+
+    #[test]
+    fn resources_and_prompts_roundtrip() {
+        let caps_json = json!({
+            "tools": { "listChanged": true },
+            "resources": { "subscribe": false },
+            "prompts": { "listChanged": true }
+        });
+        let caps: ServerCapabilities = serde_json::from_value(caps_json).unwrap();
+        assert!(caps.resources.is_some());
+        assert!(caps.prompts.is_some());
+
+        let list_res = ListResourcesResult {
+            resources: vec![Resource {
+                uri: "file:///README.md".to_string(),
+                name: "README".to_string(),
+                description: Some("Project readme".to_string()),
+                mime_type: Some("text/markdown".to_string()),
+            }],
+        };
+        let list_res_val = serde_json::to_value(&list_res).unwrap();
+        assert_eq!(list_res_val["resources"][0]["mimeType"], "text/markdown");
+        assert_eq!(
+            serde_json::from_value::<ListResourcesResult>(list_res_val).unwrap(),
+            list_res
+        );
+
+        let read_params: ReadResourceParams =
+            serde_json::from_value(json!({ "uri": "file:///README.md" })).unwrap();
+        assert_eq!(read_params.uri, "file:///README.md");
+
+        let read_res = ReadResourceResult {
+            contents: vec![ResourceContents {
+                uri: "file:///README.md".to_string(),
+                mime_type: Some("text/markdown".to_string()),
+                text: Some("# Conduit".to_string()),
+                blob: None,
+            }],
+        };
+        let read_res_val = serde_json::to_value(&read_res).unwrap();
+        assert!(read_res_val["contents"][0].get("blob").is_none());
+        assert_eq!(
+            serde_json::from_value::<ReadResourceResult>(read_res_val).unwrap(),
+            read_res
+        );
+
+        let list_prompts = ListPromptsResult {
+            prompts: vec![Prompt {
+                name: "summarize".to_string(),
+                description: Some("Summarize text".to_string()),
+                arguments: Some(vec![PromptArgument {
+                    name: "topic".to_string(),
+                    description: None,
+                    required: Some(true),
+                }]),
+            }],
+        };
+        let list_prompts_val = serde_json::to_value(&list_prompts).unwrap();
+        assert!(list_prompts_val["prompts"][0]["arguments"][0]
+            .get("description")
+            .is_none());
+        assert_eq!(
+            serde_json::from_value::<ListPromptsResult>(list_prompts_val).unwrap(),
+            list_prompts
+        );
+
+        let get_params = GetPromptParams {
+            name: "summarize".to_string(),
+            arguments: Some(BTreeMap::from([("topic".to_string(), "rust".to_string())])),
+        };
+        let get_params_val = serde_json::to_value(&get_params).unwrap();
+        assert_eq!(
+            serde_json::from_value::<GetPromptParams>(get_params_val).unwrap(),
+            get_params
+        );
+
+        let get_res = GetPromptResult {
+            description: Some("Prompt output".to_string()),
+            messages: vec![PromptMessage {
+                role: "user".to_string(),
+                content: ContentItem::Text {
+                    text: "Summarize rust".to_string(),
+                },
+            }],
+        };
+        let get_res_val = serde_json::to_value(&get_res).unwrap();
+        assert_eq!(get_res_val["messages"][0]["content"]["type"], "text");
+        assert_eq!(
+            serde_json::from_value::<GetPromptResult>(get_res_val).unwrap(),
+            get_res
+        );
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +30,15 @@ pub struct CacheStats {
     pub mcp_servers_count: usize,
     pub skills_count: usize,
     pub fts_rows_count: usize,
+}
+
+/// Metadata tracked per skill file for incremental indexing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillMeta {
+    pub path: String,
+    pub mtime_secs: i64,
+    pub sha256: String,
+    pub name: String,
 }
 
 /// SQLite + FTS5 cache for discovered skills and downstream MCP tool schemas.
@@ -85,6 +95,13 @@ impl SchemaCache {
                 description TEXT NOT NULL DEFAULT '',
                 tags TEXT NOT NULL DEFAULT '',
                 path TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS skills_meta (
+                path TEXT PRIMARY KEY,
+                mtime_secs INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                name TEXT NOT NULL
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS catalog_fts USING fts5(
@@ -254,6 +271,7 @@ impl SchemaCache {
         let tx = conn.transaction()?;
 
         tx.execute("DELETE FROM skills_cache", [])?;
+        tx.execute("DELETE FROM skills_meta", [])?;
         tx.execute("DELETE FROM catalog_fts WHERE kind = 'skill'", [])?;
 
         {
@@ -283,6 +301,203 @@ impl SchemaCache {
 
         tx.commit()?;
         Ok(())
+    }
+
+    /// Returns stored incremental-indexing metadata for `path`, if present.
+    pub fn get_skill_meta(&self, path: &Path) -> anyhow::Result<Option<SkillMeta>> {
+        let path_str = path.to_string_lossy();
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT path, mtime_secs, sha256, name
+                 FROM skills_meta
+                 WHERE path = ?1",
+                params![path_str.as_ref()],
+                |row| {
+                    Ok(SkillMeta {
+                        path: row.get(0)?,
+                        mtime_secs: row.get(1)?,
+                        sha256: row.get(2)?,
+                        name: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Lists all `skills_meta` rows currently tracked in SQLite.
+    pub fn list_skills_meta(&self) -> anyhow::Result<Vec<SkillMeta>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT path, mtime_secs, sha256, name
+             FROM skills_meta
+             ORDER BY path ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(SkillMeta {
+                path: row.get(0)?,
+                mtime_secs: row.get(1)?,
+                sha256: row.get(2)?,
+                name: row.get(3)?,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Updates only `skills_meta` for `path` (e.g., for shadowed duplicate-name files).
+    pub fn upsert_skill_meta_only(
+        &self,
+        path: &Path,
+        mtime_secs: i64,
+        sha256: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        let path_str = path.to_string_lossy();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO skills_meta (path, mtime_secs, sha256, name)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![path_str.as_ref(), mtime_secs, sha256, name],
+        )?;
+        Ok(())
+    }
+
+    /// Incrementally upserts a single parsed skill into `skills_cache`, `catalog_fts`, and `skills_meta`.
+    pub fn upsert_skill_incremental(
+        &self,
+        skill: &SkillEntry,
+        mtime_secs: i64,
+        sha256: &str,
+    ) -> anyhow::Result<()> {
+        let path_str = skill.path.to_string_lossy();
+        let tags_json = serde_json::to_string(&skill.tags)?;
+        let tags_fts = skill.tags.join(" ");
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        let prev_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM skills_meta WHERE path = ?1",
+                params![path_str.as_ref()],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(old_name) = prev_name {
+            if old_name != skill.name {
+                tx.execute(
+                    "DELETE FROM skills_cache WHERE name = ?1 AND path = ?2",
+                    params![old_name, path_str.as_ref()],
+                )?;
+                let remaining: usize = tx.query_row(
+                    "SELECT COUNT(*) FROM skills_cache WHERE name = ?1",
+                    params![old_name],
+                    |row| row.get(0),
+                )?;
+                if remaining == 0 {
+                    tx.execute(
+                        "DELETE FROM catalog_fts WHERE kind = 'skill' AND id = ?1",
+                        params![old_name],
+                    )?;
+                }
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM skills_cache WHERE path = ?1 AND name != ?2",
+            params![path_str.as_ref(), skill.name],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO skills_cache (name, description, tags, path)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![skill.name, skill.description, tags_json, path_str.as_ref()],
+        )?;
+
+        tx.execute(
+            "DELETE FROM catalog_fts WHERE kind = 'skill' AND id = ?1",
+            params![skill.name],
+        )?;
+        tx.execute(
+            "INSERT INTO catalog_fts (id, kind, server, title, description, tags)
+             VALUES (?1, 'skill', '', ?2, ?3, ?4)",
+            params![skill.name, skill.name, skill.description, tags_fts],
+        )?;
+
+        tx.execute(
+            "INSERT OR REPLACE INTO skills_meta (path, mtime_secs, sha256, name)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![path_str.as_ref(), mtime_secs, sha256, skill.name],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Prunes skills from `skills_meta`, `skills_cache`, and `catalog_fts` whose paths
+    /// are no longer present in `active_paths`. Returns the number of pruned file paths.
+    pub fn prune_deleted_skills(&self, active_paths: &HashSet<String>) -> anyhow::Result<usize> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        let mut stale_paths: HashSet<String> = HashSet::new();
+        let mut affected_names: HashSet<String> = HashSet::new();
+
+        {
+            let mut stmt = tx.prepare("SELECT path, name FROM skills_meta")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (path, name) = row?;
+                if !active_paths.contains(&path) {
+                    stale_paths.insert(path);
+                    affected_names.insert(name);
+                }
+            }
+        }
+
+        {
+            let mut stmt = tx.prepare("SELECT path, name FROM skills_cache")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (path, name) = row?;
+                if !active_paths.contains(&path) {
+                    stale_paths.insert(path);
+                    affected_names.insert(name);
+                }
+            }
+        }
+
+        for path in &stale_paths {
+            tx.execute("DELETE FROM skills_meta WHERE path = ?1", params![path])?;
+            tx.execute("DELETE FROM skills_cache WHERE path = ?1", params![path])?;
+        }
+
+        for name in &affected_names {
+            let remaining: usize = tx.query_row(
+                "SELECT COUNT(*) FROM skills_cache WHERE name = ?1",
+                params![name],
+                |row| row.get(0),
+            )?;
+            if remaining == 0 {
+                tx.execute(
+                    "DELETE FROM catalog_fts WHERE kind = 'skill' AND id = ?1",
+                    params![name],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(stale_paths.len())
     }
 
     /// Queries the FTS5 index using a sanitized prefix-OR query, optionally filtered by `kind`.
@@ -431,6 +646,7 @@ mod tests {
                 tags: vec!["rust".to_string(), "tokio".to_string()],
                 path: PathBuf::from("/skills/rust-async/SKILL.md"),
                 content: "# Rust Async".to_string(),
+                ..Default::default()
             },
             SkillEntry {
                 name: "sql-tuning".to_string(),
@@ -438,6 +654,7 @@ mod tests {
                 tags: vec!["sql".to_string(), "postgres".to_string()],
                 path: PathBuf::from("/skills/sql-tuning.md"),
                 content: "# SQL Tuning".to_string(),
+                ..Default::default()
             },
         ];
         cache.upsert_skills(&skills).unwrap();
@@ -499,5 +716,53 @@ mod tests {
         let tools = reopened.get_mcp_tools("fs").unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "read_file");
+    }
+
+    #[test]
+    fn skills_meta_incremental_upsert_and_prune() {
+        let cache = SchemaCache::open_in_memory().unwrap();
+        let path_a = PathBuf::from("/skills/a.md");
+        let path_b = PathBuf::from("/skills/b.md");
+
+        let skill_a = SkillEntry {
+            name: "alpha".to_string(),
+            description: "Alpha skill".to_string(),
+            tags: vec!["rust".to_string()],
+            path: path_a.clone(),
+            content: "# Alpha".to_string(),
+            ..Default::default()
+        };
+        let skill_b = SkillEntry {
+            name: "beta".to_string(),
+            description: "Beta skill".to_string(),
+            tags: vec!["sql".to_string()],
+            path: path_b.clone(),
+            content: "# Beta".to_string(),
+            ..Default::default()
+        };
+
+        cache
+            .upsert_skill_incremental(&skill_a, 100, "hash_a")
+            .unwrap();
+        cache
+            .upsert_skill_incremental(&skill_b, 200, "hash_b")
+            .unwrap();
+
+        let meta_a = cache.get_skill_meta(&path_a).unwrap().unwrap();
+        assert_eq!(meta_a.mtime_secs, 100);
+        assert_eq!(meta_a.sha256, "hash_a");
+        assert_eq!(meta_a.name, "alpha");
+        assert_eq!(cache.stats().unwrap().skills_count, 2);
+
+        let mut active = HashSet::new();
+        active.insert(path_a.to_string_lossy().to_string());
+        let pruned = cache.prune_deleted_skills(&active).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(cache.get_skill_meta(&path_b).unwrap().is_none());
+        assert_eq!(cache.stats().unwrap().skills_count, 1);
+        assert!(cache
+            .fts_query("beta", Some("skill"), 5)
+            .unwrap()
+            .is_empty());
     }
 }
